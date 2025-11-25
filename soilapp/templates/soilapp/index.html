@@ -1,0 +1,56 @@
+{% extends "accounts/base.html" %}
+
+{% block content %}
+<style>
+    .container {
+        width: 450px;
+        background: white;
+        margin: auto;
+        padding: 25px;
+        border-radius: 12px;
+        box-shadow: 0 0 10px gray;
+    }
+    input, button {
+        width: 100%;
+        padding: 10px;
+        margin-top: 12px;
+    }
+    button {
+        background: green;
+        color: white;
+        border: none;
+        cursor: pointer;
+        border-radius: 6px;
+    }
+</style>
+
+<div class="container">
+    <h2>🧪 Soil Health Check</h2>
+
+    <form method="POST" enctype="multipart/form-data">
+        {% csrf_token %}
+
+        <label>pH</label>
+        {{ form.pH }}
+
+        <label>Nitrogen (N)</label>
+        {{ form.nitrogen }}
+
+        <label>Phosphorus (P)</label>
+        {{ form.phosphorus }}
+
+        <label>Potassium (K)</label>
+        {{ form.potassium }}
+
+        <label>Upload Soil Report (PDF / Image):</label>
+        {{ form.report_file }}
+
+        <button type="submit">Submit</button>
+    </form>
+</div>
+{% endblock %}
+
+
+
+
+
