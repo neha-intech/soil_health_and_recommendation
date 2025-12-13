@@ -20,6 +20,16 @@ th {
     background: #4CAF50;
     color: white;
 }
+.download-btn {
+    background: #2196F3;
+    color: white;
+    padding: 8px 12px;
+    border-radius: 5px;
+    text-decoration: none;
+}
+.download-btn:hover {
+    background: #0b7dda;
+}
 </style>
 
 <div class="table-container">
@@ -34,6 +44,7 @@ th {
             <th>P</th>
             <th>K</th>
             <th>Category</th>
+            <th>Download</th>  <!-- NEW COLUMN -->
         </tr>
 
         {% for r in reports %}
@@ -49,6 +60,11 @@ th {
             {% else %}
                 <td>Moderate / Adjust</td>
             {% endif %}
+
+            <!-- DOWNLOAD BUTTON (NEW) -->
+            <td>
+                <a href="{% url 'download_pdf' r.id %}" class="download-btn">Download PDF</a>
+            </td>
         </tr>
         {% endfor %}
     </table>
