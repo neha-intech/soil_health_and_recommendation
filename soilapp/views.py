@@ -6,24 +6,51 @@ import io
 from pdf2image import convert_from_bytes
 import re
 from django.contrib.auth.decorators import login_required
+from PyPDF2 import PdfReader
+from .models import SoilData
+from django.contrib.staticfiles import finders
+from reportlab.lib.utils import ImageReader
+import os
+from django.conf import settings
+BASE_DIR = settings.BASE_DIR
+from reportlab.lib.pagesizes import A4
+
+
+
+# PDF
+from django.http import HttpResponse
+from reportlab.pdfgen import canvas
+
 
 # Correct Tesseract Path
 pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 
 
-# ------------- OCR IMAGE EXTRACTOR -------------
+# ---------- DIRECT TEXT PDF EXTRACTOR ----------
+def extract_text_direct_from_pdf(file_bytes):
+    try:
+        reader = PdfReader(io.BytesIO(file_bytes))
+        text = ""
+        for page in reader.pages:
+            text += page.extract_text() or ""
+        return text.strip()
+    except:
+        return ""
+
+
+# ---------- OCR IMAGE EXTRACTOR ----------
 def extract_text_from_image_file(file_bytes):
     image = Image.open(io.BytesIO(file_bytes))
     if image.mode != "RGB":
         image = image.convert("RGB")
+
     return pytesseract.image_to_string(
-    image,
-    config="--psm 6 -c tessedit_char_blacklist=/\\"
-)
+        image,
+        config="--psm 6 -c tessedit_char_blacklist=/\\"
+    )
 
 
-
-# ------------- OCR PDF EXTRACTOR -------------
+# ---------- OCR PDF EXTRACTOR (fallback) ----------
 def extract_text_from_pdf_file(file_bytes):
     text = ""
     try:
@@ -36,30 +63,37 @@ def extract_text_from_pdf_file(file_bytes):
             text += f"\n--- Page {i+1} ---\n{text_page}"
     except Exception as e:
         print("PDF OCR Error:", e)
+
     return text
 
-   
 
-# ------------- VALUE PARSER FROM OCR TEXT -------------
+# ---------- VALUE PARSER ----------
 def parse_values_from_text(text):
     if not text:
         return {}
 
-    text = text.lower().replace(" ", "")
+    text = text.lower()
+    clean = re.sub(r"\s+", " ", text)
 
-    def get(pattern):
-        m = re.search(pattern, text)
-        return float(m.group(1)) if m else None
+    def extract(pattern):
+        match = re.search(pattern, clean)
+        if not match:
+            return None
+        val = match.group(1)
+        try:
+            return float(val)
+        except:
+            return None
 
     return {
-        "pH": get(r"ph[:=]?([0-9]+(?:\.[0-9]+)?)"),
-        "nitrogen": get(r"(?:n|nitrogen)[:=]?([0-9]+(?:\.[0-9]+)?)"),
-        "phosphorus": get(r"(?:p|phosphorus)[:=]?([0-9]+(?:\.[0-9]+)?)"),
-        "potassium": get(r"(?:k|potassium)[:=]?([0-9]+(?:\.[0-9]+)?)"),
+        "pH": extract(r"ph[^0-9]*([0-9]+(?:\.[0-9]+)?)"),
+        "nitrogen": extract(r"(?:nitrogen|n)[^0-9]*([0-9]+(?:\.[0-9]+)?)"),
+        "phosphorus": extract(r"(?:phosphorus|p)[^0-9]*([0-9]+(?:\.[0-9]+)?)"),
+        "potassium": extract(r"(?:potassium|k)[^0-9]*([0-9]+(?:\.[0-9]+)?)"),
     }
 
 
-# ------------- MAIN VIEW (FORM + OCR + RESULT) -------------
+# ---------- MAIN VIEW ----------
 @login_required(login_url="/accounts/login/")
 def index(request):
     extracted = {}
@@ -82,30 +116,29 @@ def index(request):
                 file_bytes = uploaded.read()
                 filename = uploaded.name.lower()
 
-                try:
-                    if filename.endswith(".pdf"):
+                if filename.endswith(".pdf"):
+                    text = extract_text_direct_from_pdf(file_bytes)
+                    if not text.strip():
                         text = extract_text_from_pdf_file(file_bytes)
-                    else:
-                        text = extract_text_from_image_file(file_bytes)
-                except Exception as e:
-                    print("OCR Error:", e)
-                    text = ""
+                else:
+                    text = extract_text_from_image_file(file_bytes)
 
                 parsed = parse_values_from_text(text)
 
-                for k, v in parsed.items():
-                    if v is not None and (data.get(k) in [None, ""]):
-                        data[k] = v
+                for key, val in parsed.items():
+                    if val is not None and (data.get(key) in [None, ""]):
+                        data[key] = val
 
                 extracted = {"raw_text": text, "parsed": parsed}
 
-            # Recommendations
+            # ---------------- ANALYSIS LOGIC ----------------
+
             recommendations = []
             crop_suggestions = []
 
-            def safe(x):
+            def safe(v):
                 try:
-                    return float(x)
+                    return float(v)
                 except:
                     return None
 
@@ -127,8 +160,7 @@ def index(request):
                 else:
                     recommendations.append("pH level good")
                     crop_suggestions += [
-                        "Wheat", "Rice", "Maize", "Sugarcane",
-                        "Cotton", "Mustard", "Onion"
+                        "Wheat", "Rice", "Maize", "Sugarcane", "Cotton", "Mustard", "Onion"
                     ]
 
             # Nitrogen
@@ -155,7 +187,7 @@ def index(request):
             else:
                 recommendations.append("Potassium level good")
 
-            # Fertilizer Info
+            # ---------- FERTILIZER INFO ----------
             fertilizer_info = {
                 "Nitrogen (N)": {
                     "status": "Low" if n is not None and n < 10 else "Good",
@@ -188,6 +220,7 @@ def index(request):
 
             # Soil Score
             soil_score = 0
+
             if ph is not None:
                 if 6.0 <= ph <= 7.0:
                     soil_score += 3
@@ -195,6 +228,7 @@ def index(request):
                     soil_score += 2
                 else:
                     soil_score += 1
+
             if n is not None:
                 if n >= 10:
                     soil_score += 3
@@ -202,21 +236,45 @@ def index(request):
                     soil_score += 2
                 else:
                     soil_score += 1
+
             if p is not None:
                 if p >= 10:
                     soil_score += 2
                 else:
                     soil_score += 1
+
             if k is not None:
                 if k >= 10:
                     soil_score += 2
                 else:
                     soil_score += 1
 
-            soil_category = "Good" if soil_score >= 7 else "Moderate" if soil_score >= 4 else "Poor"
+            soil_category = (
+                "Good" if soil_score >= 7 else
+                "Moderate" if soil_score >= 4 else
+                "Poor"
+            )
+
+            # Save Data
+            if ph is not None and n is not None and p is not None and k is not None:
+                # SoilData.objects.create(
+                #     name=request.user.username,
+                #     pH=ph,
+                #     nitrogen=n,
+                #     phosphorus=p,
+                #     potassium=k,
+                # )
+                new_report = SoilData.objects.create(
+                 name=request.user.username,
+                 pH=ph,
+                 nitrogen=n,
+                 phosphorus=p,
+                potassium=k,
+           )
+
 
             return render(
-                request,
+                  request,
                 "soilapp/result.html",
                 {
                     "data": data,
@@ -227,6 +285,8 @@ def index(request):
                     "soil_category": soil_category,
                     "extracted": extracted,
                     "form": form,
+                    "report_id": new_report.id,
+
                 },
             )
 
@@ -236,5 +296,156 @@ def index(request):
     return render(request, "soilapp/index.html", {"form": form})
 
 
+@login_required(login_url="/accounts/login/")
+def my_reports(request):
+    reports = SoilData.objects.filter(name=request.user.username).order_by("-id")
+    return render(request, "soilapp/my_reports.html", {"reports": reports})
 
 
+# ---------- ADD: DOWNLOAD PDF FUNCTION ----------
+# ---------- ADD: DOWNLOAD PDF FUNCTION ----------
+
+from reportlab.lib.utils import ImageReader
+from reportlab.lib.pagesizes import A4
+
+# Logo Path
+logo_path = os.path.join(BASE_DIR, "soilapp", "static", "soilapp", "logo.png")
+
+
+@login_required(login_url="/accounts/login/")
+def download_pdf(request, report_id):
+    from datetime import datetime
+
+    report = SoilData.objects.filter(id=report_id, name=request.user.username).first()
+    if not report:
+        return HttpResponse("Invalid Report ID")
+
+    response = HttpResponse(content_type='application/pdf')
+    response['Content-Disposition'] = f'attachment; filename="soil_report_{report_id}.pdf"'
+
+    p = canvas.Canvas(response)
+
+    # ----- ADD LOGO (TOP-RIGHT) -----
+    try:
+        logo = ImageReader(logo_path)
+
+        # Page width and height
+        width, height = A4
+
+        # Logo size
+        logo_width = 70
+        logo_height = 70
+
+        # Top-right position
+        x = width - logo_width - 40   # Right margin
+        y = height - logo_height - 40 # Top margin
+
+        p.drawImage(
+            logo,
+            x, y,
+            width=logo_width,
+            height=logo_height,
+            preserveAspectRatio=True,
+            mask='auto'
+        )
+
+    except Exception as e:
+        print("Logo error:", e)
+
+    # Title
+    p.setFont("Helvetica-Bold", 20)
+    p.drawString(130, 800, "Soil Analysis Report")
+
+    # Date & Time
+    now = datetime.now().strftime("%d-%m-%Y  |  %I:%M %p")
+    p.setFont("Helvetica", 12)
+    p.drawString(50, 750, f"Date: {now}")
+
+    # Basic Details
+    p.setFont("Helvetica-Bold", 14)
+    p.drawString(50, 720, "Soil Test Values:")
+
+    p.setFont("Helvetica", 12)
+    p.drawString(70, 700, f"pH Level: {report.pH}")
+    p.drawString(70, 680, f"Nitrogen (N): {report.nitrogen}")
+    p.drawString(70, 660, f"Phosphorus (P): {report.phosphorus}")
+    p.drawString(70, 640, f"Potassium (K): {report.potassium}")
+
+    # Score Calculation
+    score = 0
+    ph = report.pH
+
+    if 6.0 <= ph <= 7.0: score += 3
+    elif 5.5 <= ph <= 7.5: score += 2
+    else: score += 1
+
+    if report.nitrogen >= 10: score += 3
+    elif report.nitrogen >= 5: score += 2
+    else: score += 1
+
+    if report.phosphorus >= 10: score += 2
+    else: score += 1
+
+    if report.potassium >= 10: score += 2
+    else: score += 1
+
+    category = "Good" if score >= 7 else "Moderate" if score >= 4 else "Poor"
+
+    # Soil Summary
+    p.setFont("Helvetica-Bold", 14)
+    p.drawString(50, 610, "Soil Health Summary:")
+
+    p.setFont("Helvetica", 12)
+    p.drawString(70, 590, f"Soil Score: {score}/10")
+    p.drawString(70, 570, f"Category: {category}")
+
+    # Crop Recommendations
+    p.setFont("Helvetica-Bold", 14)
+    p.drawString(50, 540, "Recommended Crops:")
+    p.setFont("Helvetica", 12)
+
+    if ph < 5.5:
+        crops = ["Potato", "Sweet Potato", "Groundnut", "Tomato"]
+    elif ph > 7.5:
+        crops = ["Barley", "Beetroot", "Millet", "Pulses"]
+    else:
+        crops = ["Wheat", "Rice", "Maize", "Sugarcane", "Cotton", "Mustard", "Onion"]
+
+    p.drawString(70, 520, ", ".join(crops))
+
+    # Fertilizer Recommendations
+    p.setFont("Helvetica-Bold", 14)
+    p.drawString(50, 490, "Fertilizer Recommendations:")
+    p.setFont("Helvetica", 12)
+
+    y = 470
+
+    if report.nitrogen < 10:
+        p.drawString(70, y, "Nitrogen (N): Low | Urea | 30–40 kg/acre")
+    else:
+        p.drawString(70, y, "Nitrogen (N): Good")
+    y -= 20
+
+    if report.phosphorus < 10:
+        p.drawString(70, y, "Phosphorus (P): Low | DAP | 20–25 kg/acre")
+    else:
+        p.drawString(70, y, "Phosphorus (P): Good")
+    y -= 20
+
+    if report.potassium < 10:
+        p.drawString(70, y, "Potassium (K): Low | MOP | 20–25 kg/acre")
+    else:
+        p.drawString(70, y, "Potassium (K): Good")
+    y -= 20
+
+    if ph < 5.5:
+        p.drawString(70, y, "pH: Low | Add Lime")
+    elif ph > 7.5:
+        p.drawString(70, y, "pH: High | Add Organic Compost")
+    else:
+        p.drawString(70, y, "pH: Good")
+
+    p.showPage()
+    p.save()
+
+    return response

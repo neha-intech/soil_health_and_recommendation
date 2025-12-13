@@ -1,0 +1,61 @@
+{% extends "accounts/base.html" %}
+{% block content %}
+
+<style>
+.table-container {
+    width: 90%;
+    margin: auto;
+    margin-top: 40px;
+}
+table {
+    width: 100%;
+    border-collapse: collapse;
+}
+th, td {
+    padding: 12px;
+    border: 1px solid #ddd;
+    text-align: center;
+}
+th {
+    background: #4CAF50;
+    color: white;
+}
+</style>
+
+<div class="table-container">
+    <h2>📊 My Soil Reports</h2>
+
+    {% if reports %}
+    <table>
+        <tr>
+            <th>ID</th>
+            <th>pH</th>
+            <th>N</th>
+            <th>P</th>
+            <th>K</th>
+            <th>Category</th>
+        </tr>
+
+        {% for r in reports %}
+        <tr>
+            <td>{{ r.id }}</td>
+            <td>{{ r.pH }}</td>
+            <td>{{ r.nitrogen }}</td>
+            <td>{{ r.phosphorus }}</td>
+            <td>{{ r.potassium }}</td>
+
+            {% if r.pH >= 5.5 and r.pH <= 7.5 %}
+                <td>Good</td>
+            {% else %}
+                <td>Moderate / Adjust</td>
+            {% endif %}
+        </tr>
+        {% endfor %}
+    </table>
+
+    {% else %}
+        <p>No reports yet.</p>
+    {% endif %}
+</div>
+
+{% endblock %}
